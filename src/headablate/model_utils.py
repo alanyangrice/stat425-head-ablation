@@ -103,7 +103,8 @@ def greedy_generate(model, tok, texts: list[str], max_new_tokens: int = 24, batc
 class HeadAblator:
     """Pre-forward hooks on every o_proj. Two modes:
     - collect=True: accumulate each head's mean output over all non-padding positions.
-    - target=(layer, head): replace that head's output with its mean at every position.
+    - target=(layer, head) or set_heads([...]): replace those heads' outputs with their means
+      at every position.
     """
 
     def __init__(self, model):
@@ -112,7 +113,7 @@ class HeadAblator:
         self.n_layers = len(self.layers)
         self.n_heads = cfg.num_attention_heads
         self.head_dim = getattr(cfg, "head_dim", None) or cfg.hidden_size // self.n_heads
-        self.target = None
+        self._targets = {}
         self.collect = False
         self.mask = None
         self.means = None
@@ -131,14 +132,35 @@ class HeadAblator:
                 if li == 0:
                     self._count += float(self.mask.sum())
                 return None
-            if self.target is None or self.target[0] != li:
+            heads = self._targets.get(li)
+            if not heads:
                 return None
-            h = self.target[1]
-            s = slice(h * self.head_dim, (h + 1) * self.head_dim)
             x = x.clone()
-            x[..., s] = self.means[li, s].to(x.dtype)
+            for h in heads:
+                s = slice(h * self.head_dim, (h + 1) * self.head_dim)
+                x[..., s] = self.means[li, s].to(x.dtype)
             return (x,) + tuple(args[1:])
         return hook
+
+    @property
+    def target(self):
+        """Single ablated head (layer, head), or None. Setting it replaces any head set."""
+        if len(self._targets) == 1:
+            (li, hs), = self._targets.items()
+            if len(hs) == 1:
+                return (li, hs[0])
+        return None
+
+    @target.setter
+    def target(self, t):
+        self._targets = {} if t is None else {t[0]: [t[1]]}
+
+    def set_heads(self, heads):
+        """Ablate several heads at once: an iterable of (layer, head)."""
+        targets = {}
+        for li, h in heads:
+            targets.setdefault(int(li), []).append(int(h))
+        self._targets = targets
 
     @torch.no_grad()
     def compute_means(self, model, *batch_sets):

@@ -18,3 +18,6 @@ results/*.pt
 results/*.json
 results_control/
 results/old_tests/
+results_pruning/raw/
+results_pruning/*.nc
+results_pruning/*.log
