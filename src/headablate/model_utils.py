@@ -18,7 +18,7 @@ def load_model(name: str = DEFAULT_MODEL, dtype=torch.bfloat16):
     tok.padding_side = "left"  # so the last position is always the next-token position
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=dtype, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(name, dtype=dtype, device_map="cuda")
     model.eval()
     return model, tok
 

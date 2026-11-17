@@ -10,3 +10,4 @@ results/*.nc
 hf_cache/
 .ipynb_checkpoints/
 setup.log
+smoke.log

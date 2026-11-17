@@ -9,3 +9,5 @@ pymc>=5.16
 arviz
 matplotlib
 jupyter
+h5netcdf
+h5py

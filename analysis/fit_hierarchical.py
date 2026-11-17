@@ -21,6 +21,17 @@ import pandas as pd
 import pymc as pm
 
 
+def hdi(samples: np.ndarray, prob: float = 0.94) -> np.ndarray:
+    """Highest-density interval per row of samples [n_params, n_draws] -> [n_params, 2]."""
+    x = np.sort(samples, axis=1)
+    n = x.shape[1]
+    k = int(np.floor(prob * n))
+    widths = x[:, k:] - x[:, :n - k]
+    lo = widths.argmin(axis=1)
+    rows = np.arange(x.shape[0])
+    return np.stack([x[rows, lo], x[rows, lo + k]], axis=1)
+
+
 def load(results: Path, behavior: str, max_prompts: int | None, seed: int):
     df = pd.concat([pd.read_parquet(p) for p in sorted((results / "raw").glob("layer_*.parquet"))])
     df = df[df["behavior"] == behavior].copy()
@@ -79,15 +90,15 @@ def main():
                           idata_kwargs={"log_likelihood": args.loo})
 
     post = idata.posterior["beta"].stack(s=("chain", "draw")).values  # [head, samples]
-    hdi = az.hdi(idata, var_names=["beta"], hdi_prob=0.94)["beta"].values
+    iv = hdi(post, 0.94)
     naive = df.groupby("j")["y"].agg(["mean", "sem"])
     out = heads.assign(
-        post_mean=post.mean(1), hdi_low=hdi[:, 0], hdi_high=hdi[:, 1],
+        post_mean=post.mean(1), hdi_low=iv[:, 0], hdi_high=iv[:, 1],
         p_below_neg_delta=(post < -args.delta).mean(1), p_above_delta=(post > args.delta).mean(1),
         naive_mean=naive["mean"].values, naive_sem=naive["sem"].values)
     tag = f"{args.behavior}_{args.prior}"
     out.sort_values("post_mean").to_csv(res / f"heads_{tag}.csv", index=False)
-    az.to_netcdf(idata, res / f"idata_{tag}.nc")
+    idata.to_netcdf(res / f"idata_{tag}.nc")
     print(az.summary(idata, var_names=["mu_layer", "sigma_u", "sigma"]).to_string())
     print(f"divergences: {int(idata.sample_stats['diverging'].sum())}")
     if args.loo:
