@@ -11,3 +11,4 @@ hf_cache/
 .ipynb_checkpoints/
 setup.log
 smoke.log
+results/run_all.log

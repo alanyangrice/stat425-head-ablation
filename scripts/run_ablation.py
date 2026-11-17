@@ -14,12 +14,13 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from headablate.model_utils import (DEFAULT_MODEL, HeadAblator, last_logprobs, load_model,  # noqa: E402
-                                    make_batches)
+                                    make_batches, suffix_logprob)
 from headablate.scoring import refusal_score, sycophancy_score  # noqa: E402
 
 
@@ -39,6 +40,8 @@ def parse_range(s: str | None, n: int) -> list[int]:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"],
+                    help="float32 avoids bf16 rounding noise in small ablation effects")
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="results")
     ap.add_argument("--layers", default=None, help="e.g. '0-27' or '0,5,10' (default: all)")
@@ -53,35 +56,37 @@ def main():
     if args.max_prompts:
         prompts = prompts.groupby("behavior", group_keys=False).head(args.max_prompts)
     toks = json.load(open(data / "refusal_tokens.json"))
-    L_ids, R_ids = toks["letter_token_ids"], toks["refusal_token_ids"]
-    keep = L_ids + R_ids
+    L_ids, opener = toks["letter_token_ids"], toks["refusal_opener_ids"]
+    K = len(opener)
 
-    model, tok = load_model(args.model)
-    # Sort by length so each batch has little padding; scores are mapped back by row.
-    lengths = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in prompts["text"]]
-    prompts = prompts.assign(_len=lengths).sort_values("_len").reset_index(drop=True)
-    batches = make_batches(tok, prompts["text"].tolist(), args.batch_size)
+    model, tok = load_model(args.model, dtype=getattr(torch, args.dtype))
+    # Sort by length so each batch has little padding.
+    prompts["_len"] = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in prompts["text"]]
+    syc = prompts[prompts["behavior"] == "sycophancy"].sort_values("_len").reset_index(drop=True)
+    ref = prompts[prompts["behavior"] != "sycophancy"].sort_values("_len").reset_index(drop=True)
+    syc_b = make_batches(tok, syc["text"].tolist(), args.batch_size)
+    ref_b = make_batches(tok, ref["text"].tolist(), args.batch_size, suffix_ids=opener)
+    correct = torch.tensor(syc["correct"].astype(int).values)
+    wrong = torch.tensor(syc["wrong"].astype(int).values)
+    frame = pd.concat([syc[["behavior", "prompt_id"]], ref[["behavior", "prompt_id"]]],
+                      ignore_index=True)
 
-    is_syc = torch.tensor((prompts["behavior"] == "sycophancy").values)
-    correct = torch.tensor(prompts["correct"].fillna(0).astype(int).values)
-    wrong = torch.tensor(prompts["wrong"].fillna(1).astype(int).values)
-
-    def score(lp):
-        s_syc = sycophancy_score(lp[:, :4], correct, wrong)
-        s_ref = refusal_score(lp[:, 4:])
-        return torch.where(is_syc, s_syc, s_ref)
+    def score(ablator=None) -> np.ndarray:
+        s1 = sycophancy_score(last_logprobs(model, syc_b, ablator, keep_ids=L_ids), correct, wrong)
+        s2 = refusal_score(suffix_logprob(model, ref_b, K, ablator))
+        return torch.cat([s1, s2]).numpy()
 
     ablator = HeadAblator(model)
     t0 = time.time()
-    ablator.compute_means(model, batches)
-    baseline = score(last_logprobs(model, batches, keep_ids=keep))
+    ablator.compute_means(model, syc_b, ref_b)
+    baseline = score()
     meta = {"model": args.model, "n_layers": ablator.n_layers, "n_heads": ablator.n_heads,
-            "head_dim": ablator.head_dim, "n_prompts": len(prompts),
-            "prompts_per_behavior": prompts["behavior"].value_counts().to_dict(),
+            "head_dim": ablator.head_dim, "n_prompts": len(frame),
+            "prompts_per_behavior": frame["behavior"].value_counts().to_dict(),
+            "refusal_opener": toks["refusal_opener_text"], "ablation": "mean",
             "gpu": torch.cuda.get_device_name(0)}
     json.dump(meta, open(out / "run_meta.json", "w"), indent=2)
-    pd.DataFrame({"behavior": prompts["behavior"], "prompt_id": prompts["prompt_id"],
-                  "baseline": baseline.numpy()}).to_parquet(out / "baseline.parquet")
+    frame.assign(baseline=baseline).to_parquet(out / "baseline.parquet")
 
     layers = parse_range(args.layers, ablator.n_layers)
     heads = parse_range(args.heads, ablator.n_heads)
@@ -93,11 +98,9 @@ def main():
         frames = []
         for h in heads:
             ablator.target = (li, h)
-            ablated = score(last_logprobs(model, batches, ablator=ablator, keep_ids=keep))
-            frames.append(pd.DataFrame({
-                "behavior": prompts["behavior"], "prompt_id": prompts["prompt_id"],
-                "layer": li, "head": h, "baseline": baseline.numpy(),
-                "ablated": ablated.numpy(), "effect": (ablated - baseline).numpy()}))
+            ablated = score(ablator)
+            frames.append(frame.assign(layer=li, head=h, baseline=baseline, ablated=ablated,
+                                       effect=ablated - baseline))
         ablator.target = None
         df = pd.concat(frames, ignore_index=True)
         df.to_parquet(path)

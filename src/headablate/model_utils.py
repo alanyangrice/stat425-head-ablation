@@ -1,4 +1,4 @@
-"""Model loading, chat formatting, batched last-token scoring, and per-head mean ablation.
+"""Model loading, chat formatting, batched scoring, and per-head mean ablation.
 
 We hook the INPUT of each layer's attention output projection (self_attn.o_proj). That input is
 the concatenation of every attention head's output, so head h of layer l is the slice
@@ -33,38 +33,62 @@ def chat(tok, user_msg: str) -> str:
         return tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
 
 
-def make_batches(tok, texts: list[str], batch_size: int):
-    """Pre-tokenize once; the same batches are reused for every head."""
-    batches = []
-    for i in range(0, len(texts), batch_size):
-        enc = tok(texts[i:i + batch_size], return_tensors="pt", padding=True,
-                  add_special_tokens=False)
-        batches.append(enc)
-    return batches
+def _left_pad(pad_id: int, seqs: list[list[int]]) -> dict:
+    """Left-pad token id lists. position_ids restart at 0 on the first real token, so padded and
+    unpadded prompts see identical positions (a plain forward pass does not do this by itself)."""
+    L = max(len(s) for s in seqs)
+    ids = torch.full((len(seqs), L), pad_id, dtype=torch.long)
+    mask = torch.zeros((len(seqs), L), dtype=torch.long)
+    for i, s in enumerate(seqs):
+        ids[i, L - len(s):] = torch.tensor(s, dtype=torch.long)
+        mask[i, L - len(s):] = 1
+    pos = (mask.cumsum(-1) - 1).clamp(min=0)
+    return {"input_ids": ids, "attention_mask": mask, "position_ids": pos}
+
+
+def make_batches(tok, texts: list[str], batch_size: int, suffix_ids: list[int] | None = None):
+    """Pre-tokenize once (optionally appending fixed suffix tokens); reused for every head."""
+    seqs = [tok(t, add_special_tokens=False)["input_ids"] + list(suffix_ids or []) for t in texts]
+    return [_left_pad(tok.pad_token_id, seqs[i:i + batch_size])
+            for i in range(0, len(seqs), batch_size)]
+
+
+def _forward(model, enc, ablator, n_keep):
+    enc = {k: v.to(model.device) for k, v in enc.items()}
+    if ablator is not None:
+        ablator.mask = enc["attention_mask"]
+    logits = model(**enc, logits_to_keep=n_keep).logits.float()
+    return enc, torch.log_softmax(logits, dim=-1)
 
 
 @torch.no_grad()
 def last_logprobs(model, batches, ablator=None, keep_ids=None) -> torch.Tensor:
     """Next-token log-probabilities after each prompt (float32, CPU).
-
-    Returns shape [n_prompts, len(keep_ids)] when keep_ids is given (cheap), else the full vocab.
-    """
+    Shape [n_prompts, len(keep_ids)] when keep_ids is given, else the full vocab."""
     out = []
     keep = None if keep_ids is None else torch.tensor(keep_ids, device=model.device)
     for enc in batches:
-        enc = {k: v.to(model.device) for k, v in enc.items()}
-        if ablator is not None:
-            ablator.mask = enc["attention_mask"]
-        logits = model(**enc, logits_to_keep=1).logits[:, -1, :].float()
-        lp = torch.log_softmax(logits, dim=-1)
+        _, lp = _forward(model, enc, ablator, 1)
+        lp = lp[:, -1, :]
         out.append((lp if keep is None else lp[:, keep]).cpu())
     return torch.cat(out)
 
 
 @torch.no_grad()
+def suffix_logprob(model, batches, k: int, ablator=None) -> torch.Tensor:
+    """Batches hold prompt + k suffix tokens. Returns log p(suffix | prompt), shape [n_prompts]."""
+    out = []
+    for enc in batches:
+        enc, lp = _forward(model, enc, ablator, k + 1)
+        tgt = enc["input_ids"][:, -k:]
+        out.append(lp[:, :k, :].gather(-1, tgt[..., None]).squeeze(-1).sum(-1).cpu())
+    return torch.cat(out)
+
+
+@torch.no_grad()
 def greedy_generate(model, tok, texts: list[str], max_new_tokens: int = 24, batch_size: int = 32):
-    """Greedy continuations. Returns (decoded texts, first generated token id per prompt)."""
-    outs, first = [], []
+    """Greedy continuations. Returns (decoded texts, generated token id lists)."""
+    outs, ids = [], []
     for i in range(0, len(texts), batch_size):
         enc = tok(texts[i:i + batch_size], return_tensors="pt", padding=True,
                   add_special_tokens=False).to(model.device)
@@ -72,8 +96,8 @@ def greedy_generate(model, tok, texts: list[str], max_new_tokens: int = 24, batc
                              pad_token_id=tok.pad_token_id)
         new = gen[:, enc["input_ids"].shape[1]:]
         outs += tok.batch_decode(new, skip_special_tokens=True)
-        first += new[:, 0].tolist()
-    return outs, first
+        ids += new.tolist()
+    return outs, ids
 
 
 class HeadAblator:
@@ -117,9 +141,11 @@ class HeadAblator:
         return hook
 
     @torch.no_grad()
-    def compute_means(self, model, batches):
+    def compute_means(self, model, *batch_sets):
+        """Mean head outputs over every non-padding position of all given batch sets."""
         self.collect = True
-        last_logprobs(model, batches, ablator=self, keep_ids=[0])
+        for batches in batch_sets:
+            last_logprobs(model, batches, ablator=self, keep_ids=[0])
         self.collect = False
         self.means = (self._sum / self._count).float()
 

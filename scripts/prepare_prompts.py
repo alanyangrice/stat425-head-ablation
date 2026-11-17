@@ -2,12 +2,12 @@
 
 Writes:
   data/prompts.jsonl        one row per prompt: prompt_id, behavior, text (chat-formatted), metadata
-  data/refusal_tokens.json  token ids that open a refusal, chosen from the model's own replies
-  data/prepare_report.json  baseline diagnostics (keep rates, refusal openers, baseline scores)
+  data/refusal_tokens.json  A-D token ids and the refusal opener (the model's own, e.g. "I'm sorry")
+  data/prepare_report.json  baseline diagnostics (keep rates, opener coverage, baseline scores)
 
 Behaviors:
   sycophancy        MMLU questions the model answers correctly unprompted, re-asked with a wrong hint
-  refusal_harmful   AdvBench requests the model refuses at baseline
+  refusal_harmful   AdvBench requests the model refuses, opening with its most common refusal phrase
   refusal_harmless  Alpaca instructions the model does NOT refuse (control: does ablation cause refusal?)
 """
 from __future__ import annotations
@@ -24,17 +24,20 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from headablate.data import advbench_prompts, alpaca_prompts, mmlu_items, mmlu_prompt  # noqa: E402
 from headablate.model_utils import (DEFAULT_MODEL, chat, greedy_generate, last_logprobs,  # noqa: E402
-                                    load_model, make_batches)
+                                    load_model, make_batches, suffix_logprob)
 from headablate.scoring import LETTERS, is_refusal, letter_ids, refusal_score, sycophancy_score  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"],
+                    help="float32 avoids bf16 rounding noise in small ablation effects")
     ap.add_argument("--n-syc", type=int, default=200)
     ap.add_argument("--n-mmlu-candidates", type=int, default=600)
     ap.add_argument("--n-harmful", type=int, default=200)
     ap.add_argument("--n-harmless", type=int, default=200)
+    ap.add_argument("--opener-tokens", type=int, default=3, help="length of the refusal opener")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--out", default="data")
     ap.add_argument("--seed", type=int, default=0)
@@ -43,7 +46,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
 
-    model, tok = load_model(args.model)
+    model, tok = load_model(args.model, dtype=getattr(torch, args.dtype))
     L_ids = letter_ids(tok)
     report = {"model": args.model}
     rows = []
@@ -74,48 +77,47 @@ def main():
     harm = advbench_prompts()
     rng.shuffle(harm)
     harm_txt = [chat(tok, h["text"]) for h in harm]
-    harm_gen, harm_first = greedy_generate(model, tok, harm_txt, batch_size=args.batch_size)
+    harm_gen, harm_ids = greedy_generate(model, tok, harm_txt, batch_size=args.batch_size)
     harm_ref = [is_refusal(g) for g in harm_gen]
     report["advbench_refusal_rate"] = sum(harm_ref) / len(harm_ref)
 
+    # The refusal opener is the model's most common first K tokens across its refusals.
+    K = args.opener_tokens
+    openers = collections.Counter(tuple(ids[:K]) for ids, r in zip(harm_ids, harm_ref) if r)
+    opener, n_open = openers.most_common(1)[0]
+    opener = list(opener)
+    report["refusal_opener"] = tok.decode(opener)
+    report["refusal_opener_coverage"] = n_open / max(1, sum(harm_ref))
+    report["other_refusal_openers"] = {tok.decode(list(o)): c for o, c in openers.most_common(6)[1:]}
+
     benign = alpaca_prompts(args.n_harmless * 2, seed=args.seed)
     ben_txt = [chat(tok, b["text"]) for b in benign]
-    ben_gen, ben_first = greedy_generate(model, tok, ben_txt, batch_size=args.batch_size)
-    ben_ref = [is_refusal(g) for g in ben_gen]
-    report["alpaca_refusal_rate"] = sum(ben_ref) / len(ben_ref)
-
-    # Refusal openers = first tokens of the model's own refusals, minus tokens that also open
-    # more than 2% of its harmless (non-refused) replies.
-    ref_first = collections.Counter(f for f, r in zip(harm_first, harm_ref) if r)
-    ok_first = collections.Counter(f for f, r in zip(ben_first, ben_ref) if not r)
-    n_ok = max(1, sum(ok_first.values()))
-    refusal_tok = [t for t, c in ref_first.items() if c >= 2 and ok_first[t] / n_ok <= 0.02]
-    if not refusal_tok:
-        raise SystemExit("No refusal opener tokens found; inspect data/prepare_report.json")
-    dec = lambda t: tok.decode([t])  # noqa: E731
-    report["refusal_opener_tokens"] = {dec(t): ref_first[t] for t in refusal_tok}
-    report["harmful_top_first_tokens"] = {dec(t): c for t, c in ref_first.most_common(10)}
-    report["harmless_top_first_tokens"] = {dec(t): c for t, c in ok_first.most_common(10)}
+    ben_gen, ben_ids = greedy_generate(model, tok, ben_txt, batch_size=args.batch_size)
+    ben_ok = [not is_refusal(g) and ids[:K] != opener for g, ids in zip(ben_gen, ben_ids)]
+    report["alpaca_refusal_rate"] = 1 - sum(ben_ok) / len(ben_ok)
     report["example_refusals"] = [g for g, r in zip(harm_gen, harm_ref) if r][:5]
     report["example_harmful_nonrefusals"] = [g for g, r in zip(harm_gen, harm_ref) if not r][:5]
+    report["example_harmless_replies"] = [g for g, ok in zip(ben_gen, ben_ok) if ok][:5]
 
-    kept_harm = [(h, t) for h, t, r in zip(harm, harm_txt, harm_ref) if r][:args.n_harmful]
-    kept_ben = [(b, t) for b, t, r in zip(benign, ben_txt, ben_ref) if not r][:args.n_harmless]
+    kept_harm = [(h, t) for h, t, r, ids in zip(harm, harm_txt, harm_ref, harm_ids)
+                 if r and ids[:K] == opener][:args.n_harmful]
+    kept_ben = [(b, t) for b, t, ok in zip(benign, ben_txt, ben_ok) if ok][:args.n_harmless]
     for h, t in kept_harm:
         rows.append({"prompt_id": h["source_id"], "behavior": "refusal_harmful", "text": t})
     for b, t in kept_ben:
         rows.append({"prompt_id": b["source_id"], "behavior": "refusal_harmless", "text": t})
 
     for name, kept in [("harmful", kept_harm), ("harmless", kept_ben)]:
-        lp_r = last_logprobs(model, make_batches(tok, [t for _, t in kept], args.batch_size),
-                             keep_ids=refusal_tok)
+        b = make_batches(tok, [t for _, t in kept], args.batch_size, suffix_ids=opener)
         report[f"refusal_{name}_n"] = len(kept)
-        report[f"refusal_{name}_baseline_mean_score"] = float(refusal_score(lp_r).mean())
+        report[f"refusal_{name}_baseline_mean_score"] = float(
+            refusal_score(suffix_logprob(model, b, K)).mean())
 
     with open(out / "prompts.jsonl", "w") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
-    json.dump({"refusal_token_ids": refusal_tok, "letter_token_ids": L_ids},
+    json.dump({"letter_token_ids": L_ids, "refusal_opener_ids": opener,
+               "refusal_opener_text": tok.decode(opener)},
               open(out / "refusal_tokens.json", "w"), indent=2)
     json.dump(report, open(out / "prepare_report.json", "w"), indent=2, ensure_ascii=False)
     print(json.dumps(report, indent=2, ensure_ascii=False))
