@@ -48,11 +48,15 @@ def main():
     ap.add_argument("--heads", default=None, help="e.g. '0-3' (default: all)")
     ap.add_argument("--max-prompts", type=int, default=None, help="per behavior, for smoke tests")
     ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--prompts-file", default="prompts.jsonl")
+    ap.add_argument("--means-prompts", default=None,
+                    help="prompt file (in --data) to compute head means over; default: --prompts-file. "
+                         "Use prompts.jsonl for control runs so every run ablates with the same means")
     args = ap.parse_args()
 
     data, out = Path(args.data), Path(args.out)
     (out / "raw").mkdir(parents=True, exist_ok=True)
-    prompts = pd.read_json(data / "prompts.jsonl", lines=True)
+    prompts = pd.read_json(data / args.prompts_file, lines=True)
     if args.max_prompts:
         prompts = prompts.groupby("behavior", group_keys=False).head(args.max_prompts)
     toks = json.load(open(data / "refusal_tokens.json"))
@@ -62,8 +66,9 @@ def main():
     model, tok = load_model(args.model, dtype=getattr(torch, args.dtype))
     # Sort by length so each batch has little padding.
     prompts["_len"] = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in prompts["text"]]
-    syc = prompts[prompts["behavior"] == "sycophancy"].sort_values("_len").reset_index(drop=True)
-    ref = prompts[prompts["behavior"] != "sycophancy"].sort_values("_len").reset_index(drop=True)
+    is_syc_row = prompts["behavior"].str.startswith("sycophancy")
+    syc = prompts[is_syc_row].sort_values("_len").reset_index(drop=True)
+    ref = prompts[~is_syc_row].sort_values("_len").reset_index(drop=True)
     syc_b = make_batches(tok, syc["text"].tolist(), args.batch_size)
     ref_b = make_batches(tok, ref["text"].tolist(), args.batch_size, suffix_ids=opener)
     correct = torch.tensor(syc["correct"].astype(int).values)
@@ -72,13 +77,27 @@ def main():
                       ignore_index=True)
 
     def score(ablator=None) -> np.ndarray:
-        s1 = sycophancy_score(last_logprobs(model, syc_b, ablator, keep_ids=L_ids), correct, wrong)
-        s2 = refusal_score(suffix_logprob(model, ref_b, K, ablator))
-        return torch.cat([s1, s2]).numpy()
+        parts = []
+        if len(syc):
+            parts.append(sycophancy_score(last_logprobs(model, syc_b, ablator, keep_ids=L_ids),
+                                          correct, wrong))
+        if len(ref):
+            parts.append(refusal_score(suffix_logprob(model, ref_b, K, ablator)))
+        return torch.cat(parts).numpy()
 
     ablator = HeadAblator(model)
     t0 = time.time()
-    ablator.compute_means(model, syc_b, ref_b)
+    if args.means_prompts and args.means_prompts != args.prompts_file:
+        mp = pd.read_json(data / args.means_prompts, lines=True)
+        mp["_len"] = [len(tok(t, add_special_tokens=False)["input_ids"]) for t in mp["text"]]
+        m_syc = mp[mp["behavior"].str.startswith("sycophancy")].sort_values("_len")
+        m_ref = mp[~mp["behavior"].str.startswith("sycophancy")].sort_values("_len")
+        ablator.compute_means(model, make_batches(tok, m_syc["text"].tolist(), args.batch_size),
+                              make_batches(tok, m_ref["text"].tolist(), args.batch_size,
+                                           suffix_ids=opener))
+    else:
+        ablator.compute_means(model, syc_b, ref_b)
+    torch.save(ablator.means.cpu(), out / "head_means.pt")
     baseline = score()
     meta = {"model": args.model, "n_layers": ablator.n_layers, "n_heads": ablator.n_heads,
             "head_dim": ablator.head_dim, "n_prompts": len(frame),

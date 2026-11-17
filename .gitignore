@@ -12,3 +12,8 @@ hf_cache/
 setup.log
 smoke.log
 results/run_all.log
+results/*.log
+results/*.sh
+results/*.pt
+results/*.json
+results_control/

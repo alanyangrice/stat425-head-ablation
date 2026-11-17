@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# Full experiment: build prompts, ablate every head, fit the Bayesian models. Log: results/run_all.log
+# Full experiment: prompts, ablation (+ no-hint control), Bayesian fits, figures.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python
-mkdir -p results
+mkdir -p results results_control
 [ -f data/prompts.jsonl ] || $PY scripts/prepare_prompts.py
+[ -f data/prompts_control.jsonl ] || $PY scripts/add_control_prompts.py
 $PY scripts/run_ablation.py
-for b in sycophancy refusal_harmful refusal_harmless; do
-  $PY analysis/fit_hierarchical.py --behavior "$b" --prior normal
-done
-for b in sycophancy refusal_harmful; do
-  $PY analysis/fit_hierarchical.py --behavior "$b" --prior horseshoe
-done
-echo "RUN_ALL DONE"
+$PY scripts/run_ablation.py --prompts-file prompts_control.jsonl --means-prompts prompts.jsonl \
+    --out results_control
+bash scripts/fit_all.sh
