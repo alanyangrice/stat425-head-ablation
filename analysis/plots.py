@@ -22,14 +22,21 @@ LABEL = {"sycophancy_did": "Sycophancy (hint minus no-hint)", "sycophancy": "Syc
          "refusal_harmless": "Refusal (harmless prompts)"}
 
 
+BREAKER_SD = 5.0  # |effect| above this = model-breaking head, drawn as an X and kept off the scale
+
+
 def heatmap(df, tag, title, out):
     n_l, n_h = df["layer"].max() + 1, df["head"].max() + 1
     grid = np.full((n_l, n_h), np.nan)
     grid[df["layer"], df["head"]] = df["post_mean"]
-    lim = np.nanmax(np.abs(grid))
+    brk = df[df["post_mean"].abs() >= BREAKER_SD]
+    lim = df.loc[df["post_mean"].abs() < BREAKER_SD, "post_mean"].abs().max()
     fig, ax = plt.subplots(figsize=(6, 7))
-    im = ax.imshow(grid, cmap="RdBu_r", vmin=-lim, vmax=lim, aspect="auto")
-    ax.set_xlabel("Head")
+    im = ax.imshow(np.clip(grid, -lim, lim), cmap="RdBu_r", vmin=-lim, vmax=lim, aspect="auto")
+    for _, r in brk.iterrows():
+        ax.text(r["head"], r["layer"], "X", ha="center", va="center", fontsize=9, fontweight="bold")
+    ax.set_xlabel("Head" + (f"\nX = model-breaking head (|effect| >= {BREAKER_SD:g} SD, off scale)"
+                            if len(brk) else ""))
     ax.set_ylabel("Layer")
     ax.set_title(f"{title}: posterior mean ablation effect")
     fig.colorbar(im, ax=ax, label="Effect (baseline SDs)\nnegative = head drives behavior")
@@ -54,7 +61,11 @@ def shrinkage(df, tag, title, out):
 
 
 def top_heads(df, tag, title, out, k=15):
-    d = df.nsmallest(k, "post_mean").iloc[::-1]
+    brk = df[df["post_mean"].abs() >= BREAKER_SD]
+    d = df[df["post_mean"].abs() < BREAKER_SD].nsmallest(k, "post_mean").iloc[::-1]
+    if len(brk):
+        title = title + "\n(excluding model-breaking " + ", ".join(
+            f"L{int(a)}.H{int(b)}" for a, b in zip(brk["layer"], brk["head"])) + ")"
     y = np.arange(len(d))
     fig, ax = plt.subplots(figsize=(6, 5))
     ax.errorbar(d["post_mean"], y, xerr=[d["post_mean"] - d["hdi_low"], d["hdi_high"] - d["post_mean"]],
@@ -74,7 +85,7 @@ def main():
     ap.add_argument("--results", default="results")
     ap.add_argument("--prior", default="horseshoe")
     ap.add_argument("--noise", default="per_head")
-    ap.add_argument("--breaker-sd", type=float, default=5.0,
+    ap.add_argument("--breaker-sd", type=float, default=BREAKER_SD,
                     help="heads with |effect| above this (baseline SDs) are treated as model-breaking")
     args = ap.parse_args()
     res = Path(args.results)
@@ -97,7 +108,7 @@ def main():
         # Model-breaking heads (huge effects on everything, e.g. L0.H3) dominate a Pearson r,
         # so report Spearman's rank correlation and drop heads beyond --breaker-sd on either axis.
         keep = (m["post_mean_syc"].abs() < args.breaker_sd) & (m["post_mean_ref"].abs() < args.breaker_sd)
-        dropped = m.loc[~keep, ["layer", "head"]].apply(lambda r: f"L{r.layer}.H{r.head}", axis=1).tolist()
+        dropped = m.loc[~keep, ["layer", "head"]].apply(lambda r: f"L{int(r['layer'])}.H{int(r['head'])}", axis=1).tolist()
         m = m[keep]
         r = m["post_mean_syc"].corr(m["post_mean_ref"], method="spearman")
         fig, ax = plt.subplots(figsize=(5, 5))
