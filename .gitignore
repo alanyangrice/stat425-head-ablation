@@ -17,3 +17,4 @@ results/*.sh
 results/*.pt
 results/*.json
 results_control/
+results/old_tests/
