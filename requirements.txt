@@ -11,3 +11,4 @@ matplotlib
 jupyter
 h5netcdf
 h5py
+lm_eval

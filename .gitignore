@@ -21,3 +21,6 @@ results/old_tests/
 results_pruning/raw/
 results_pruning/*.nc
 results_pruning/*.log
+results_bench/raw/
+results_bench/*.nc
+results_bench/*.log
