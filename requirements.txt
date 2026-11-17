@@ -1,0 +1,11 @@
+# torch is installed separately (CUDA build) by setup.sh
+transformers>=4.51
+accelerate
+datasets
+pandas
+pyarrow
+requests
+pymc>=5.16
+arviz
+matplotlib
+jupyter

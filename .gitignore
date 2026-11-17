@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+data_smoke/
+results_smoke/
+results/raw/
+results/*.parquet
+results/*.nc
+hf_cache/
+.ipynb_checkpoints/
+setup.log
