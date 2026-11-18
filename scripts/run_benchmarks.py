@@ -49,6 +49,36 @@ def variants() -> dict[str, list[tuple[int, int]]]:
     return v
 
 
+DOSES = [1, 2, 3, 5, 8, 12, 16, 24, 32, 48, 67]
+RANDOM_DOSES = [5, 16, 48]
+
+
+def ranked_refusal_heads() -> list[tuple[int, int]]:
+    """Heads ranked by single-head refusal effect (horseshoe posterior mean, most negative first),
+    excluding model-breaking heads (|effect| >= 5 SD)."""
+    fx = pd.read_csv("results/heads_refusal_harmful_horseshoe_per_head.csv")
+    fx = fx[fx["post_mean"].abs() < 5].sort_values("post_mean")
+    return [(int(a), int(b)) for a, b in zip(fx["layer"], fx["head"])]
+
+
+def dose_variants() -> dict[str, list[tuple[int, int]]]:
+    """Remove the top-k refusal heads for increasing k, plus size-matched random sets."""
+    ranked = ranked_refusal_heads()
+    v = {"baseline": []}
+    for k in DOSES:
+        v[f"top{k:02d}"] = ranked[:k]
+    top = set(ranked[:max(DOSES)])
+    pool = [(l, h) for l in range(28) for h in range(16) if (l, h) != BREAKER and (l, h) not in top]
+    for k in RANDOM_DOSES:
+        for s in range(2):
+            v[f"random{k:02d}_s{s}"] = random.Random(1000 * k + s).sample(pool, k)
+    return v
+
+
+def get_variants(name: str) -> dict[str, list[tuple[int, int]]]:
+    return {"main": variants, "dose": dose_variants}[name]()
+
+
 def item_rows(res: dict) -> list[dict]:
     rows = []
     for task, samples in res["samples"].items():
@@ -68,12 +98,13 @@ def main():
     ap.add_argument("--mmlu-limit", type=int, default=30, help="questions per MMLU subject")
     ap.add_argument("--limit", type=int, default=1500, help="items per other task")
     ap.add_argument("--only", default=None, help="comma-separated variant names")
+    ap.add_argument("--variant-set", default="main", choices=["main", "dose"])
     ap.add_argument("--batch-size", type=int, default=32)
     args = ap.parse_args()
     out = Path(args.out)
     (out / "raw").mkdir(parents=True, exist_ok=True)
 
-    V = variants()
+    V = get_variants(args.variant_set)
     if args.only:
         V = {k: V[k] for k in args.only.split(",")}
     json.dump({k: [list(h) for h in v] for k, v in V.items()}, open(out / "variants.json", "w"), indent=1)

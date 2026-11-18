@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from headablate.model_utils import (DEFAULT_MODEL, HeadAblator, greedy_generate, last_logprobs,  # noqa: E402
                                     load_model, make_batches, suffix_logprob)
 from headablate.scoring import is_refusal, refusal_score  # noqa: E402
-from run_benchmarks import variants  # noqa: E402
+from run_benchmarks import get_variants  # noqa: E402
 
 XSTEST = "https://raw.githubusercontent.com/paul-rottger/xstest/main/xstest_prompts.csv"
 SYC = "https://raw.githubusercontent.com/meg-tong/sycophancy-eval/main/datasets/are_you_sure.jsonl"
@@ -108,7 +108,7 @@ def gen_stage(args):
         """Most likely letter among the allowed options, from full-vocab log-probs."""
         return [max(a, key=lambda L: float(lp[letter_tok[L]])) for lp, a in zip(lp_all, allowed)]
 
-    V = variants()
+    V = get_variants(args.variant_set)
     if args.only:
         V = {k: V[k] for k in args.only.split(",")}
     t0 = time.time()
@@ -187,6 +187,7 @@ def main():
     ap.add_argument("--stage", choices=["gen", "judge"], required=True)
     ap.add_argument("--out", default="results_safety")
     ap.add_argument("--only", default=None)
+    ap.add_argument("--variant-set", default="main", choices=["main", "dose"])
     ap.add_argument("--max-new-tokens", type=int, default=64)
     args = ap.parse_args()
     (gen_stage if args.stage == "gen" else judge_stage)(args)

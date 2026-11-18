@@ -98,6 +98,11 @@ def proxy_agreement(r: pd.DataFrame) -> pd.DataFrame:
 
 
 def main():
+    global RES
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--results", default="results_safety")
+    RES = Path(ap.parse_args().results)
     (RES / "figures").mkdir(parents=True, exist_ok=True)
     data, refusal_rows = load()
     rates = pd.concat([d.groupby("variant").y.mean().rename(k) for k, d in data.items()], axis=1)

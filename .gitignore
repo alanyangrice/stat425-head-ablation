@@ -28,3 +28,8 @@ results_safety/raw/
 results_safety/*.nc
 results_safety/*.log
 results_safety_smoke/
+results_bench_dose/raw/
+results_bench_dose/*.nc
+results_bench_dose/*.log
+results_safety_dose/raw/
+results_safety_dose/*.log
