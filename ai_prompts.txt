@@ -1,0 +1,57 @@
+STAT 425 Final Project - Record of AI prompts
+Alan Yang and Ryan Ji
+
+Tool: Claude (Anthropic), used through the Claude app.
+This is a selection of the main prompts from one conversation over the course of the project, in order.
+They are copied as typed; "[...]" marks where a prompt has been shortened.
+The line after each prompt says what it produced.
+Not listed: early questions about the requirements and which topic to pick, requests for explanations,
+and follow-up requests that extended the experiments or revised the proposal, slides and report.
+
+
+CHOOSING THE TOPIC
+
+1. "What about topic options involving LLMs or finance? How would we go about that? What are some good topic ideas to go over that involve bayesian"
+   -> List of possible topics.
+
+2. "Can you dig deeper into the LLM topics? Can you go to the most recent papers in this area. How can we apply bayesian to it? What bayesian topic will we be applying?"
+   -> Survey of recent papers and possible Bayesian models.
+
+3. "I was thinking about using an open sourced model and changing/deleting neurons and seeing how they effected LLM output. I was also thinking about if we could potentially seed the LLM with right/wrong statements and asking the LLM for their confidence of their previous statement and seeing how much it differed. Or something else. What other topics with LLMs, opensourced models, etc could we do while satisfying the bayesian project?"
+   -> Comparison of our two ideas with other options.
+
+4. "Ok. Lets do the neuron ablation. Can we do a different model other than GPT 2 or something? What about something like qwen 3.8 27b, will this project apply bayesian methods and how? And how will we know if a neuron/attention head impacts the output of the LLM?"
+   -> Plan for head ablation with a hierarchical model.
+
+5. "Ok. Lets do one for sycophancy and refusal. Is this modifying the individaul neurons in the LLM or something else? Can you explain how it works and if we should try the individual neurons as well?"
+   -> Final topic and explanation of the method.
+
+
+EXPERIMENTS AND ANALYSIS
+
+6. "Ok lets get started with this project. Set everything up."
+   -> Code repository, prompt sets, the single-head ablation run and the hierarchical model.
+
+7. "Can you run the experiment again with removing multiple heads as well? What about seeing how much you can remove without impacting knowledge? [...]"
+   -> Pruning experiment and the change-point model.
+
+8. "How did you determine that it had no effect on knowledge of the model?"
+   -> Explanation; showed that the knowledge check was too narrow.
+
+9. "What about running benchmarks on them and comparing results potentially?"
+   -> Knowledge benchmarks and the paired ROPE model.
+
+10. "Are there any refusal benchmarks we can run it on, same with sycophancy?"
+    -> Refusal and sycophancy benchmarks graded by a judge model.
+
+
+PRESENTATION AND REPORT
+
+11. "Ok, please start with the final report." / "Can you write it in latex?"
+    -> First draft of the report.
+
+12. "We should probably start working on the slides for the presentation. Keep in mind the time limit of around 5-8 minutes. Can you make the slides locally on power point. [...]"
+    -> Slides and speaker notes.
+
+13. "What is figure 1, Can we make it look better?"
+    -> Redrew Figure 1.
